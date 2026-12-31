@@ -17,23 +17,16 @@ sonarranimeApiKey="" # Set category in SABnzbd to: sonarr-anime
 radarrUrl="http://radarr:7878" # Set category in SABnzbd to: radarr
 radarrApiKey=""  # Set category in SABnzbd to: radarr
 
-set -e
+# Eigen instellingen uit extended.conf gaan voor
+if [ -f /config/extended.conf ]; then
+  source /config/extended.conf
+  sonarrUrl="${sonarrArrUrl:-$sonarrUrl}"
+  sonarrApiKey="${sonarrArrApiKey:-$sonarrApiKey}"
+  radarrUrl="${radarrArrUrl:-$radarrUrl}"
+  radarrApiKey="${radarrArrApiKey:-$radarrApiKey}"
+fi
 
-installDependencies () {
-  if apk --no-cache list | grep installed | grep mkvtoolnix | read; then
-    log "Dependencies already installed, skipping..."
-  else
-    log "Installing script dependencies...."
-    apk add  -U --update --no-cache \
-      jq \
-      xq \
-      git \
-      opus-tools \
-      mkvtoolnix \
-      ffmpeg
-    log "done"
-  fi
-}
+set -e
 
 logfileSetup () {
   logFileName="$scriptName-$(date +"%Y_%m_%d_%I_%M_%p").txt"
@@ -479,13 +472,20 @@ ArrDownloadInfo () {
 VerifyApiAccess () {
   log "API ACCESS :: Verifying $arrApp API is accessible"
   alerted="no"
+  tries=0
   until false
   do
+    tries=$((tries+1))
+    if [ "$tries" -gt 60 ]; then
+      log "API ACCESS :: ERROR :: $arrApp niet bereikbaar, stoppen"
+      exit 1
+    fi
+    sleep 2
     arrApiTest=""
     arrApiVersion=""
     if [ -z "$arrApiTest" ]; then
       arrApiVersion="v3"
-      arrApiTest="$(curl -s "$arrUrl/api/$arrApiVersion/system/status?apikey=$arrApiKey" | jq -r .instanceName)"
+      arrApiTest="$(curl -sf --max-time 10 "$arrUrl/api/$arrApiVersion/system/status?apikey=$arrApiKey" | jq -r ".instanceName // empty")" || true
     fi
     if [ ! -z "$arrApiTest" ]; then
       break
@@ -501,16 +501,22 @@ VerifyApiAccess () {
 
 MAIN () {
   SECONDS=0
+  mkdir -p "$dockerPath"
   logfileSetup
   touch "$dockerPath/$logFileName"
   exec &> >(tee -a "$dockerPath/$logFileName")
-  filePath="$1"
+  # SABnzbd 5.2+ geeft geen argumenten meer mee
+  filePath="${SAB_COMPLETE_DIR:-$1}"
+  # Nooit werken zonder geldige downloadmap
+  if [ -z "$filePath" ] || [ ! -d "$filePath" ] || [ "$(realpath "$filePath")" = "/" ]; then
+    echo "ERROR: geen geldige downloadmap: '$filePath'"
+    exit 1
+  fi
   downloadId="$SAB_NZO_ID"
   skipRemux="false"
   skipStatistics="false"
   log "Script: $scriptName :: Version ($scriptVersion)"
   #log "$filePath :: $downloadId :: Processing"
-  installDependencies
   arrApiKeySelect
 
   # log "$filePath :: $downloadId :: Processing"

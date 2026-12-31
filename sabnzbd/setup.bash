@@ -1,139 +1,65 @@
 #!/usr/bin/with-contenv bash
-scriptVersion="3.4"
+# Keuzes
+MUZIEK="false"   # true = ook muziek/audioboeken (audio.bash, beets, flac, opus)
+SMA="true"       # true = nodig voor video.bash met enableSma="true"
 
-if [ -f /config/setup_version.txt ]; then
-  source /config/setup_version.txt
-  if [ "$scriptVersion" == "$setupversion" ]; then
-    if apk --no-cache list | grep installed | grep opus-tools | read; then
-      echo "Setup was previously completed, skipping..."
-      exit
-    fi
-  fi
-fi
-echo "setupversion=$scriptVersion" > /config/setup_version.txt
+scriptVersion="4.0"
+repo="https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd"
+# Marker staat in de container zelf: na een nieuwe container wordt alles opnieuw geinstalleerd
+marker="/var/tmp/arr-setup-$scriptVersion-$MUZIEK-$SMA"
 
-######## Package dependencies installation
-InstallRequirements () {
-  echo "Installing Required Packages..."
-  echo "************ install and update packages ************"
-	apk add  -U --update --no-cache \
-		flac \
-		jq \
-        xq \
-        git \
-        opus-tools \
-        mkvtoolnix \
-        ffmpeg
-	apk add mp3val --repository=https://dl-cdn.alpinelinux.org/alpine/edge/testing
-	echo "************ install python packages ************"
-	pip install --no-cache-dir --break-system-packages -U \
-	    beets[acousticbrainz,badfiles,fetchart,lyrics,lastgenre,embyupdate,chroma,plexupdate,audible,copyartifacts,edit,fromfilename,scrub,embedart] \
-		beets-audible \
-		beets-copyartifacts3
-  echo "Done"
-  if [ -d /config/scripts/sma ]; then
-    rm -rf /config/scripts/sma
+# haal <bestand> <doel>: overschrijft alleen als de download lukt
+haal () {
+  if curl -fsSL "$repo/$1" -o "$2.tmp"; then
+    mv "$2.tmp" "$2"
+  else
+    rm -f "$2.tmp"
+    echo "ERROR: download van $1 mislukt, bestaande versie blijft staan"
+    return 1
   fi
-  echo "************ setup SMA ************"
-  if [ -d "${SMA_PATH}"  ]; then
-    rm -rf "${SMA_PATH}"
-  fi
-  echo "************ setup directory ************"
-  mkdir -p /config/scripts/sma
-  echo "************ download repo ************"
-  git clone https://github.com/mdhiggins/sickbeard_mp4_automator.git /config/scripts/sma
-  mkdir -p /config/scripts/sma/config
-  echo "************ create logging file ************"
-  mkdir -p /config/scripts/sma/config
-  touch /config/scripts/sma/config/sma.log
-  echo "************ install pip dependencies ************"
-  pip install --upgrade pip --no-cache-dir --break-system-packages
-  pip install -r /config/scripts/sma/setup/requirements.txt --no-cache-dir --break-system-packages
-  chmod 777 -R /config/scripts/sma
 }
 
-echo "Setup Script Version: $scriptVersion"
-InstallRequirements
-
-mkdir -p /config/scripts
-chmod 777 /config/scripts
-echo "Downloading SMA config: /config/scripts/sma.ini"
-curl "https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd/sma.ini" -o /config/sma.ini
-if [ -f /config/sma.ini ]; then
-  if [ ! -f /config/scripts/sma.ini ]; then
-    echo "Importing /config/sma.ini to /config/scripts/sma.ini"
-    mv /config/sma.ini /config/scripts/sma.ini 
-    chmod 777 /config/scripts/sma.ini 
-  else
-    echo "File /config/scripts/sma.ini already exists. Not overwriting."
+installeer () {
+  apk add -U --no-cache jq git ffmpeg mkvtoolnix || return 1
+  if [ "$MUZIEK" = "true" ]; then
+    apk add --no-cache flac opus-tools || return 1
+    pip install --no-cache-dir --break-system-packages -U \
+      "beets[fetchart,lyrics,lastgenre,embyupdate,chroma,plexupdate,embedart,scrub]" \
+      beets-audible beets-copyartifacts3 || return 1
   fi
+  if [ "$SMA" = "true" ]; then
+    rm -rf /config/scripts/sma
+    git clone --depth 1 https://github.com/mdhiggins/sickbeard_mp4_automator.git /config/scripts/sma || return 1
+    pip install --no-cache-dir --break-system-packages -r /config/scripts/sma/setup/requirements.txt || return 1
+    mkdir -p /config/scripts/sma/config
+    touch /config/scripts/sma/config/sma.log
+  fi
+}
+
+mkdir -p /config/scripts /config/logs
+
+if [ -f "$marker" ]; then
+  echo "Pakketten al geinstalleerd"
+elif installeer; then
+  touch "$marker"
+else
+  echo "ERROR: installatie mislukt, volgende start opnieuw"
 fi
 
-echo "Downloading SMA config: /config/scripts/sma_defaultlang.ini"
-curl "https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd/sma_defaultlang.ini" -o /config/sma_defaultlang.ini
-if [ -f /config/sma_defaultlang.ini ]; then
-  if [ ! -f /config/scripts/sma_defaultlang.ini ]; then
-    echo "Importing /config/sma.ini to /config/scripts/sma_defaultlang.ini"
-    mv /config/sma_defaultlang.ini /config/scripts/sma_defaultlang.ini 
-    chmod 777 /config/scripts/sma_defaultlang.ini 
-  else
-    echo "File /config/scripts/sma_defaultlang.ini already exists. Not overwriting."
-  fi
+# Scripts: altijd de nieuwste uit de repo
+scripts="video.bash video2.bash"
+[ "$MUZIEK" = "true" ] && scripts="$scripts audio.bash audiobook.bash beets-config.yaml"
+for f in $scripts; do
+  haal "$f" "/config/scripts/$f"
+done
+
+# Instellingen: alleen als ze nog niet bestaan
+[ -f /config/extended.conf ] || haal extended.conf /config/extended.conf
+if [ "$SMA" = "true" ]; then
+  for f in sma.ini sma_defaultlang.ini; do
+    [ -f "/config/scripts/$f" ] || haal "$f" "/config/scripts/$f"
+  done
 fi
 
-
-echo "Downloading Video script: /config/scripts/video.bash"
-curl "https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd/video.bash" -o /config/video.bash
-if [ -f /config/video.bash ]; then
-  if [ -f /config/scripts/video.bash ]; then
-    echo "Removing /config/scripts/video.bash"
-    rm /config/scripts/video.bash 
-  fi
-  echo "Importing /config/video.bash to /config/scripts/video.bash"
-  mv /config/video.bash /config/scripts/video.bash 
-  chmod 777 /config/scripts/video.bash 
-fi 
-
-echo "Downloading Audio script: /config/scripts/audio.bash"
-curl "https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd/audio.bash" -o /config/audio.bash
-if [ -f /config/audio.bash ]; then
-  if [ -f /config/scripts/audio.bash ]; then
-    echo "Removing /config/scripts/audio.bash"
-    rm /config/scripts/audio.bash 
-  fi
-  echo "Importing /config/audio.bash to /config/scripts/audio.bash"
-  mv /config/audio.bash /config/scripts/audio.bash 
-  chmod 777 /config/scripts/audio.bash 
-fi
-
-
-echo "Downloading Audio script: /config/scripts/beets-config.yaml"
-curl "https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd/beets-config.yaml" -o /config/beets-config.yaml
-if [ -f /config/beets-config.yaml ]; then
-  if [ -f /config/scripts/beets-config.yaml ]; then
-    echo "Removing /config/scripts/beets-config.yaml"
-    rm /config/scripts/beets-config.yaml 
-  fi
-  echo "Importing /config/beets-config.yaml to /config/scripts/beets-config.yaml"
-  mv /config/beets-config.yaml /config/scripts/beets-config.yaml 
-  chmod 777 /config/scripts/beets-config.yaml 
-fi 
-
-echo "Download audiobook script..."
-curl https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd/audiobook.bash -o /config/scripts/audiobook.bash
-echo "Done"
-
-if [ ! -f /config/extended.conf ]; then
-	echo "Download Extended config..."
-	curl https://raw.githubusercontent.com/mrmuiz/arr-scripts/main/sabnzbd/extended.conf -o /config/extended.conf
-	chmod 777 /config/extended.conf
-	echo "Done"
-fi
-
-chmod 777 -R /config/scripts
-if [ -f /custom-services.d/scripts_init.bash ]; then
-   # user misconfiguration detected, sleeping...
-   sleep infinity
-fi
-
-exit
+chmod -R 777 /config/scripts
+echo "Setup $scriptVersion klaar"
