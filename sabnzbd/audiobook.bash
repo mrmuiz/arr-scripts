@@ -1,4 +1,12 @@
 #!/usr/bin/with-contenv bash
+
+# SABnzbd 5.2+ geeft geen argumenten meer mee; neem SAB_* variabelen
+set -- "${SAB_COMPLETE_DIR:-${1:-}}" "${2:-}" "${SAB_FINAL_NAME:-${3:-}}" "${4:-}" "${SAB_CAT:-${5:-}}"
+# Nooit werken zonder geldige downloadmap (voorkomt wissen van /)
+if [ -z "$1" ] || [ ! -d "$1" ] || [ "$(realpath "$1")" = "/" ]; then
+  echo "ERROR: geen geldige downloadmap: '$1'"
+  exit 1
+fi
 ScriptVersion="1.7"
 scriptName="Audiobook"
 

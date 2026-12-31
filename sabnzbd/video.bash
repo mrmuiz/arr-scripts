@@ -1,4 +1,12 @@
 #!/bin/bash
+
+# SABnzbd 5.2+ geeft geen argumenten meer mee; neem SAB_* variabelen
+set -- "${SAB_COMPLETE_DIR:-${1:-}}" "${2:-}" "${SAB_FINAL_NAME:-${3:-}}" "${4:-}" "${SAB_CAT:-${5:-}}"
+# Nooit werken zonder geldige downloadmap (voorkomt wissen van /)
+if [ -z "$1" ] || [ ! -d "$1" ] || [ "$(realpath "$1")" = "/" ]; then
+  echo "ERROR: geen geldige downloadmap: '$1'"
+  exit 1
+fi
 scriptVersion="3.6"
 scriptName="Video"
 
@@ -51,14 +59,14 @@ function Configuration {
 		enableSmaTagging=FALSE
 	fi
 
-	if [ -z "$requireSubs" ]; then
+	if [ "$requireSubs" != "true" ]; then
 	    log "Require Subtitles :: Disabled"
 		requireSubs=FALSE
 	else
         log "Require Subtitles :: Enabled"
 	fi
 
-    if [ -z "$failVideosWithUnknownAudioTracks" ]; then
+    if [ "$failVideosWithUnknownAudioTracks" != "true" ]; then
 	    log "Fail Videos with Unknown (language) Audio Tracks :: Disabled"
 		failVideosWithUnknownAudioTracks=FALSE
 	else
@@ -90,11 +98,13 @@ VideoLanguageCheck () {
 		# Language Check
 		log "$count of $fileCount :: Checking for preferred languages \"$videoLanguages\""
 		preferredLanguage=false
+		subtitleLanguageTotal=0
 		IFS=',' read -r -a filters <<< "$videoLanguages"
 		for filter in "${filters[@]}"
 		do
 			videoAudioTracksLanguageCount=$(echo "${videoData}" | jq -r ".streams[] | select(.codec_type==\"audio\") | select(.tags.language==\"${filter}\") | .index" | wc -l)
 			videoSubtitleTracksLanguageCount=$(echo "${videoData}" | jq -r ".streams[] | select(.codec_type==\"subtitle\") | select(.tags.language==\"${filter}\") | .index" | wc -l)
+			subtitleLanguageTotal=$((subtitleLanguageTotal+videoSubtitleTracksLanguageCount))
 			log "$count of $fileCount :: $videoAudioTracksLanguageCount \"$filter\" Audio Tracks Found!"
 			log "$count of $fileCount :: $videoSubtitleTracksLanguageCount \"$filter\" Subtitle Tracks Found!"			
 			if [ "$preferredLanguage" == "false" ]; then
@@ -114,11 +124,11 @@ VideoLanguageCheck () {
 
 		if [ "$requireSubs" == "true" ]; then
 			if [ "${requireLanguageMatch}" = "true" ]; then
-			   if [ $videoSubtitleTracksLanguageCount -eq 0 ]; then
+			   if [ $subtitleLanguageTotal -eq 0 ]; then
 					log "$count of $fileCount :: ERROR :: No subtitles found, requireSubs is enabled..."
 					rm "$file" && log "INFO: deleted: $fileName"
-			   elif [ $videoSubtitleTracksCount -ne $videoSubtitleTracksLanguageCount ]; then
-			      log "$count of $fileCount :: ERROR :: Expected Subtitle count ($videoSubtitleTracksLanguageCount), $videoSubtitleTracksCount subtitles found..."
+			   elif [ $videoSubtitleTracksCount -ne $subtitleLanguageTotal ]; then
+			      log "$count of $fileCount :: ERROR :: Expected Subtitle count ($subtitleLanguageTotal), $videoSubtitleTracksCount subtitles found..."
 			      rm "$file" && log "INFO: deleted: $fileName"
 			   fi
 			elif [ $videoSubtitleTracksCount -eq 0 ]; then
@@ -128,7 +138,7 @@ VideoLanguageCheck () {
 		fi
 
 		if [ "$failVideosWithUnknownAudioTracks" == "true" ]; then
-		  if [ "$videoUnknownAudioTracksNull" == "null" ]; then
+		  if echo "$videoUnknownAudioTracksNull" | grep -qx "null"; then
 		   	log "$count of $fileCount :: ERROR :: $videoAudioTracksCount Unknown (null) Audio Language Tracks found, failing download and performing cleanup"
 			rm "$file" && log "INFO: deleted: $fileName"
    			return
@@ -175,8 +185,14 @@ DeleteLocalArtwork () {
 ArrWaitForTaskCompletion () {
   log "$count of $fileCount :: STATUS :: Checking ARR App Status"
   alerted=no
+  waited=0
   until false
   do
+	waited=$((waited+1))
+	if [ "$waited" -gt 120 ]; then
+	  log "$count of $fileCount :: STATUS :: ARR APP still busy, continuing..."
+	  break
+	fi
     taskCount=$(curl -s "$arrUrl/api/v3/command?apikey=${arrApiKey}" | jq -r '.[] | select(.status=="started") | .name' | wc -l)
 	arrDownloadTaskCount=$(curl -s "$arrUrl/api/v3/command?apikey=${arrApiKey}" | jq -r '.[] | select(.status=="started") | .name' | grep "ProcessMonitoredDownloads" | wc -l)
 	if [ "$taskCount" -ge "3" ] || [ "$arrDownloadTaskCount" -ge "1" ]; then
@@ -225,7 +241,7 @@ VideoSmaProcess (){
 						refreshQueue=$(curl -s "$arrUrl/api/v3/command" -X POST -H 'Content-Type: application/json' -H "X-Api-Key: $arrApiKey" --data-raw '{"name":"RefreshMonitoredDownloads"}')
 						ArrWaitForTaskCompletion
 						log "$count of $fileCount :: Refresh complete"
-						arrItemId=$(curl -s "$arrUrl/api/v3/queue?page=1&pageSize=75&sortDirection=ascending&sortKey=timeleft&includeUnknownMovieItems=false&apikey=$arrApiKey" | jq -r --arg id "$downloadId" '.records[] | select(.downloadId==$id) | .movieId')
+						arrItemId=$(curl -s "$arrUrl/api/v3/queue?page=1&pageSize=1000&sortDirection=ascending&sortKey=timeleft&includeUnknownMovieItems=false&apikey=$arrApiKey" | jq -r --arg id "$downloadId" '.records[] | select(.downloadId==$id) | .movieId')
 						arrItemData=$(curl -s "$arrUrl/api/v3/movie/$arrItemId?apikey=$arrApiKey")
 						onlineSourceId="$(echo "$arrItemData" | jq -r ".tmdbId")"
 						if [ -z "$onlineSourceId" ]; then
@@ -252,7 +268,7 @@ VideoSmaProcess (){
 						refreshQueue=$(curl -s "$arrUrl/api/v3/command" -X POST -H 'Content-Type: application/json' -H "X-Api-Key: $arrApiKey" --data-raw '{"name":"RefreshMonitoredDownloads"}')
 						ArrWaitForTaskCompletion
 						log "$count of $fileCount :: Refresh complete"
-						arrQueueItemData=$(curl -s "$arrUrl/api/v3/queue?page=1&pageSize=75&sortDirection=ascending&sortKey=timeleft&includeUnknownSeriesItems=false&apikey=$arrApiKey" | jq -r --arg id "$downloadId" '.records[] | select(.downloadId==$id)')
+						arrQueueItemData=$(curl -s "$arrUrl/api/v3/queue?page=1&pageSize=1000&sortDirection=ascending&sortKey=timeleft&includeUnknownSeriesItems=false&apikey=$arrApiKey" | jq -r --arg id "$downloadId" '.records[] | select(.downloadId==$id)')
 						arrSeriesId="$(echo $arrQueueItemData | jq -r .seriesId | sort -u)"				
 						if [ -z "$arrSeriesId" ]; then
 							log "$count of $fileCount :: Could not get Series ID from Sonarr, skip tagging..."
@@ -303,13 +319,13 @@ VideoSmaProcess (){
 						log "$count of $fileCount :: Complete!"
 				else
 						log "$count of $fileCount :: ERROR :: SMA Processing Error"
-						rm "$file" && log "INFO: deleted: $fileName"
+						log "$count of $fileCount :: Original file kept: $fileName"
 				fi
 			fi
 		else
 			log "$count of $fileCount :: ERROR :: SMA Processing Error"
 			log "$count of $fileCount :: ERROR :: \"$smaConfig\" configuration file is missing..."
-			rm "$file" && log "INFO: deleted: $fileName"
+			log "$count of $fileCount :: Original file kept: $fileName"
 		fi
 	done
 	smaProcessComplete="true"
@@ -318,9 +334,9 @@ VideoSmaProcess (){
 function Main {
 	SECONDS=0
 	error=0
-	folderpath="${SAB_COMPLETE_DIR:-$1}"
-	jobname="${SAB_FINAL_NAME:-$3}"
-	category="${SAB_CAT:-$5}"
+	folderpath="$1"
+	jobname="$3"
+	category="$5"
 	smaProcessComplete="false"
 	downloadId="$SAB_NZO_ID"
 

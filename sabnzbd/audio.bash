@@ -1,4 +1,12 @@
 #!/usr/bin/with-contenv bash
+
+# SABnzbd 5.2+ geeft geen argumenten meer mee; neem SAB_* variabelen
+set -- "${SAB_COMPLETE_DIR:-${1:-}}" "${2:-}" "${SAB_FINAL_NAME:-${3:-}}" "${4:-}" "${SAB_CAT:-${5:-}}"
+# Nooit werken zonder geldige downloadmap (voorkomt wissen van /)
+if [ -z "$1" ] || [ ! -d "$1" ] || [ "$(realpath "$1")" = "/" ]; then
+  echo "ERROR: geen geldige downloadmap: '$1'"
+  exit 1
+fi
 TITLESHORT="APP"
 scriptVersion="1.9"
 scriptName="Audio"
@@ -190,19 +198,16 @@ Main () {
 				for fname in "$1"/*.flac; do
 					filename="$(basename "${fname%.flac}")"
 					if [ "${ConversionFormat}" = OPUS ]; then
-						opusenc --bitrate ${bitrate} --vbr --music "$fname" "${fname%.flac}.temp.$extension";
-						log "Converted: $filename"
-						if [ -f "${fname%.flac}.temp.$extension" ]; then
+						if opusenc --bitrate ${bitrate} --vbr --music "$fname" "${fname%.flac}.temp.$extension"; then
+							log "Converted: $filename"
 							rm "$fname"
-							sleep 0.1
 							mv "${fname%.flac}.temp.$extension" "${fname%.flac}.$extension"
+							continue
+						else
+							log "Conversion failed: $filename, performing cleanup..."
+							rm -rf "$1"/*
+							exit 1
 						fi
-						continue
-					else
-						log "Conversion failed: $filename, performing cleanup..."
-						rm -rf "$1"/*
-						sleep 0.1
-						exit 1
 					fi
 
 					if ffmpeg -loglevel warning -hide_banner -nostats -i "$fname" -n -vn $options "${fname%.flac}.temp.$extension"; then
