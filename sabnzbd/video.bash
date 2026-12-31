@@ -318,9 +318,9 @@ VideoSmaProcess (){
 function Main {
 	SECONDS=0
 	error=0
-	folderpath="$1"
-	jobname="$3"
-	category="$5"
+	folderpath="${SAB_COMPLETE_DIR:-$1}"
+	jobname="${SAB_FINAL_NAME:-$3}"
+	category="${SAB_CAT:-$5}"
 	smaProcessComplete="false"
 	downloadId="$SAB_NZO_ID"
 
